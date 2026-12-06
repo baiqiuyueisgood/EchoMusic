@@ -1,0 +1,86 @@
+diff --git a/native/echo-audio-player/Cargo.toml b/native/echo-audio-player/Cargo.toml
+index 7bb4f5d..f210bf4 100644
+--- a/native/echo-audio-player/Cargo.toml
++++ b/native/echo-audio-player/Cargo.toml
+@@ -46,7 +46,7 @@ objc2-core-audio-types = "0.3"
+ 
+ [target.'cfg(target_os = "linux")'.dependencies]
+ alsa = "0.11"
+-cpal = { version = "0.18", features = ["pipewire", "pulseaudio"] }
++cpal = { version = "0.18", features = ["pulseaudio"] }
+ 
+ [build-dependencies]
+ napi-build = "2"
+diff --git a/native/echo-audio-player/src/config.rs b/native/echo-audio-player/src/config.rs
+index 89427db..16e2dc5 100644
+--- a/native/echo-audio-player/src/config.rs
++++ b/native/echo-audio-player/src/config.rs
+@@ -17,7 +17,10 @@ const DEFAULT_CACHE_PAUSE: bool = true;
+ const DEFAULT_CACHE_PAUSE_WAIT_SECS: f64 = 1.0;
+ const DEFAULT_DEMUXER_MAX_BYTES: usize = 150 * 1024 * 1024;
+ const DEFAULT_DEMUXER_MAX_BACK_BYTES: usize = 50 * 1024 * 1024;
++#[cfg(target_pointer_width = "64")]
+ const MAX_DEMUXER_BYTES: usize = 4 * 1024 * 1024 * 1024;
++#[cfg(not(target_pointer_width = "64"))]
++const MAX_DEMUXER_BYTES: usize = usize::MAX;
+ const DEFAULT_NETWORK_TIMEOUT_SECS: f64 = 60.0;
+ const DEFAULT_PLAYBACK_STALL_TIMEOUT_SECS: f64 = 8.0;
+ const MIN_AUDIO_SAMPLE_RATE: u32 = 8_000;
+diff --git a/native/echo-audio-player/src/device/platform_linux.rs b/native/echo-audio-player/src/device/platform_linux.rs
+index 6127219..3365974 100644
+--- a/native/echo-audio-player/src/device/platform_linux.rs
++++ b/native/echo-audio-player/src/device/platform_linux.rs
+@@ -482,7 +482,7 @@ fn output_host_has_output_device(host_kind: LinuxOutputHost) -> bool {
+ impl LinuxOutputHost {
+     pub(crate) fn host_id(self) -> cpal::HostId {
+         match self {
+-            LinuxOutputHost::PipeWire => cpal::HostId::PipeWire,
++            LinuxOutputHost::PipeWire => cpal::HostId::PulseAudio,
+             LinuxOutputHost::PulseAudio => cpal::HostId::PulseAudio,
+             LinuxOutputHost::Alsa => cpal::HostId::Alsa,
+         }
+diff --git a/native/echo-audio-player/src/output/alsa_exclusive.rs b/native/echo-audio-player/src/output/alsa_exclusive.rs
+index 10ffb87..bee6075 100644
+--- a/native/echo-audio-player/src/output/alsa_exclusive.rs
++++ b/native/echo-audio-player/src/output/alsa_exclusive.rs
+@@ -249,7 +249,7 @@ fn configure_pcm(
+     let buffer_frames = hwp
+         .get_buffer_size()
+         .map_err(|err| format!("failed to read ALSA buffer size: {err}"))?
+-        .max(period_frames as i64) as usize;
++        .max(period_frames as libc::c_long) as usize;
+     let channels = hwp
+         .get_channels()
+         .map_err(|err| format!("failed to read ALSA channel count: {err}"))?
+@@ -259,8 +259,8 @@ fn configure_pcm(
+     let swp = pcm
+         .sw_params_current()
+         .map_err(|err| format!("failed to query ALSA sw params: {err}"))?;
+-    let _ = swp.set_avail_min(period_frames as i64);
+-    let start_threshold = swp.get_boundary().unwrap_or(buffer_frames as i64);
++    let _ = swp.set_avail_min(period_frames as libc::c_long);
++    let start_threshold = swp.get_boundary().unwrap_or(buffer_frames as libc::c_long);
+     let _ = swp.set_start_threshold(start_threshold);
+     pcm.sw_params(&swp)
+         .map_err(|err| format!("failed to apply ALSA sw params: {err}"))?;
+@@ -443,7 +443,7 @@ fn write_i24_packed_frames(
+         match io.writei(&samples[offset..]) {
+             Ok(0) => return Err("ALSA output wrote zero frames".to_string()),
+             Ok(frames) => {
+-                let bytes = pcm.frames_to_bytes(frames as i64).max(0) as usize;
++                let bytes = pcm.frames_to_bytes(frames as libc::c_long).max(0) as usize;
+                 offset = offset.saturating_add(bytes);
+             }
+             Err(err) if err.errno() == libc::EAGAIN => {
+diff --git a/native/echo-audio-player/src/output/cpal_shared.rs b/native/echo-audio-player/src/output/cpal_shared.rs
+index bfffc1d..796fe76 100644
+--- a/native/echo-audio-player/src/output/cpal_shared.rs
++++ b/native/echo-audio-player/src/output/cpal_shared.rs
+@@ -205,7 +205,6 @@ fn cpal_backend_name(device: &cpal::Device) -> &'static str {
+     #[cfg(target_os = "linux")]
+     {
+         return match device.id().ok().map(|id| id.host()) {
+-            Some(cpal::HostId::PipeWire) => "pipewire",
+             Some(cpal::HostId::PulseAudio) => "pulseaudio",
+             Some(cpal::HostId::Alsa) => "alsa-shared",
+             _ => "cpal",
