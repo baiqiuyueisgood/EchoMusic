@@ -29,7 +29,7 @@ apt-get "${APT_OPTS[@]}" update
 
 echo "===== apt 依赖 ====="
 apt-get "${APT_OPTS[@]}" install -y --no-install-recommends \
-  ca-certificates curl gnupg git xz-utils file \
+  ca-certificates curl gnupg git xz-utils file patch \
   build-essential pkg-config \
   cmake nasm yasm autoconf automake libtool \
   clang libclang-dev \
@@ -54,22 +54,17 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 rustc -V
 cargo -V
 
-echo "===== 补丁：摘掉 cpal 的 pipewire 后端 ====="
-# libspa-sys 0.10.0 的 build.rs 会用系统 /usr/include/spa-0.2 的头编 type-info.c，
-# 需要 pipewire >= 0.3.4x 才有的 spa_type_* 常量；bullseye 只有 0.3.19，
-# 于是报 'spa_type_prop_float_array' undeclared 之类的一串错误。
-# bullseye-backports 也没有 pipewire，硬塞 bookworm 的头又会带来 ABI 风险。
-# 因此 armhf 构建只保留 cpal 的 pulseaudio 后端（PipeWire 系统通常自带 pipewire-pulse，
-# 音频仍然可用）；如需 pipewire 后端，见 README 里的头文件覆盖方案。
-player_toml=/work/native/echo-audio-player/Cargo.toml
-if grep -q '"pipewire", "pulseaudio"' "$player_toml"; then
-  cp "$player_toml" "$player_toml.armhf.bak"
-  sed -i 's/"pipewire", "pulseaudio"/"pulseaudio"/' "$player_toml"
-  echo "已改动 cpal features:"; grep -n 'cpal = .*features' "$player_toml"
-else
-  echo "警告：未匹配到 cpal features 行，Cargo.toml 可能已变更"
-  grep -n 'cpal' "$player_toml" || true
-fi
+echo "===== 应用 armhf 32 位移植补丁 ====="
+# 上游只做过 64 位构建，armv7 上有三类编译错误，见 scripts/armhf-32bit.patch：
+#   1) src/config.rs  MAX_DEMUXER_BYTES = 4 GiB 超出 32 位 usize
+#   2) src/output/alsa_exclusive.rs  alsa::Frames 在 32 位下是 i32，源码按 i64 写死
+#   3) cpal 的 pipewire 后端（libspa-sys 需要 >=0.3.4x 的 spa 头，bullseye 只有 0.3.19）
+#      连同源码里对 cpal::HostId::PipeWire 的两处引用一起去掉
+cd /work
+patch -p1 --batch --forward < scripts/armhf-32bit.patch
+echo "补丁应用完成"
+grep -n 'MAX_DEMUXER_BYTES: usize' native/echo-audio-player/src/config.rs
+grep -n 'cpal = .*features' native/echo-audio-player/Cargo.toml
 
 echo "===== 编译 addons（串行，QEMU 下并行会 OOM）====="
 mkdir -p /work/.armhf-native
