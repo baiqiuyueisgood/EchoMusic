@@ -3,19 +3,33 @@
 # 由 .github/workflows/build-linux-armhf.yml 通过 docker run 调用，不要直接在宿主机跑。
 #
 # 产物：/work/.armhf-native/<addon>.node
+#
+# 注意：Debian 11 (bullseye) 已于 2026-08-31 结束 LTS 并归档，
+# deb.debian.org 上的 pool 文件已被清理（索引还在，所以会看到成片 404）。
+# 这里改用 archive.debian.org，并关掉 Release 有效期检查。
+# 选择 bullseye 而不是 bookworm 的原因：glibc 2.31 编出来的 .node 在
+# bookworm(2.36) 及更新的系统上都能加载，反过来不行。
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
-NODE_MAJOR="${NODE_MAJOR:-20}"
+NODE_VERSION="${NODE_VERSION:-20.19.0}"
 
 echo "===== 环境 ====="
 uname -m
 [ "$(uname -m)" = "armv7l" ] || echo "警告：期望 armv7l，当前 $(uname -m)，产物可能不是 armhf"
 
+echo "===== 软件源（Debian 11 archive）====="
+rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+cat > /etc/apt/sources.list <<'EOF'
+deb http://archive.debian.org/debian bullseye main
+deb http://archive.debian.org/debian-security bullseye-security main
+EOF
+APT_OPTS=(-o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 -o Acquire::http::Timeout=60)
+apt-get "${APT_OPTS[@]}" update
+
 echo "===== apt 依赖 ====="
-apt-get update
-apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg git xz-utils \
+apt-get "${APT_OPTS[@]}" install -y --no-install-recommends \
+  ca-certificates curl gnupg git xz-utils file \
   build-essential pkg-config \
   cmake nasm yasm autoconf automake libtool \
   clang libclang-dev \
@@ -23,9 +37,12 @@ apt-get install -y --no-install-recommends \
   libasound2-dev libpulse-dev libpipewire-0.3-dev \
   libdbus-1-dev libudev-dev
 
-echo "===== Node.js ${NODE_MAJOR} (armhf) ====="
-curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -
-apt-get install -y nodejs
+echo "===== Node.js ${NODE_VERSION} (linux-armv7l) ====="
+# 不用 NodeSource：它已不再为 EOL 发行版提供索引。直接装上游官方 armv7l 二进制。
+curl -fsSL --retry 3 -o /tmp/node.tar.xz \
+  "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-armv7l.tar.xz"
+tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+rm -f /tmp/node.tar.xz
 node -v
 npm -v
 
@@ -55,7 +72,17 @@ for addon in "${addons[@]}"; do
   echo "---------- ${addon} ----------"
   cd "/work/native/${addon}"
   npm install --no-audit --no-fund --cache "/tmp/npm-cache-${addon}"
-  npm run build
+
+  # 正常情况下走仓库自带的 napi build；若 armhf 上 @napi-rs/cli 出问题
+  # （比如某个平台专属工具没有 armv7l 版本），退回纯 cargo 构建。
+  # 这些 addon 的 package.json main 直接指向 <addon>.node，不依赖生成的 JS 包装，
+  # 所以把 cdylib 改名成 .node 即可。
+  if ! npm run build; then
+    echo "WARN: npm run build 失败，回退 cargo build --release"
+    cargo build --release
+    so_file="$(ls -1 target/release/lib*.so | head -n1)"
+    cp "$so_file" "${addon}.node"
+  fi
   if [ ! -s "${addon}.node" ]; then
     echo "ERROR: ${addon}.node 未生成"
     exit 1
