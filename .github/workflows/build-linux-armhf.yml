@@ -26,7 +26,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_MAJOR: '20'
+  # 20.19.x 是 Node 20 的最后一个主线版本，armv7l 官方二进制已确认存在
+  NODE_VERSION: '20.19.0'
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -56,7 +57,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/work" \
             -w /work \
             -e DEBIAN_FRONTEND=noninteractive \
-            -e NODE_MAJOR="${NODE_MAJOR}" \
+            -e NODE_VERSION="${NODE_VERSION}" \
             arm32v7/debian:bullseye \
             bash -lc 'bash /work/scripts/armhf-build-native.sh'
 
