@@ -2,7 +2,7 @@
 # 在 arm32v7（armhf）容器内原生编译 EchoMusic 的 7 个 Linux 原生模块。
 # 由 .github/workflows/build-linux-armhf.yml 通过 docker run 调用，不要直接在宿主机跑。
 #
-# 产物：/work/.armhf-native/<addon>.node
+# 产物：/work/armhf-native-dist/<addon>.node
 #
 # 注意：Debian 11 (bullseye) 已于 2026-08-31 结束 LTS 并归档，
 # deb.debian.org 上的 pool 文件已被清理（索引还在，所以会看到成片 404）。
@@ -67,7 +67,7 @@ grep -n 'MAX_DEMUXER_BYTES: usize' native/echo-audio-player/src/config.rs
 grep -n 'cpal = .*features' native/echo-audio-player/Cargo.toml
 
 echo "===== 编译 addons（串行，QEMU 下并行会 OOM）====="
-mkdir -p /work/.armhf-native
+mkdir -p /work/armhf-native-dist
 
 # echo-platform-adaptor 只在 macOS / Windows 打包，Linux 不需要
 addons=(
@@ -100,13 +100,13 @@ for addon in "${addons[@]}"; do
     exit 1
   fi
   file "${addon}.node" || true
-  cp "${addon}.node" /work/.armhf-native/
+  cp "${addon}.node" /work/armhf-native-dist/
   cd /work
 done
 
 echo "===== 产物 ====="
-ls -lh /work/.armhf-native
+ls -lh /work/armhf-native-dist
 
 # 容器里以 root 写入，交还给 GitHub runner 用户，避免后续步骤权限问题
-chown -R 1001:1001 /work/.armhf-native
+chown -R 1001:1001 /work/armhf-native-dist
 echo "done"
