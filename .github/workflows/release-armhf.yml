@@ -1,0 +1,139 @@
+# 复用已完成的 armhf 原生模块产物，只重跑打包并发布到 GitHub Release。
+#
+# 为什么单独一个 workflow：
+#   - native 阶段要 2.5 小时（QEMU 编 Rust/ffmpeg），artifact 只留 7 天；
+#   - 重打包只要 ~15 分钟，可以直接用上一次 run 的 artifact；
+#   - 包在 GitHub 的服务器上直接进 Release，不用先下载到本地再上传。
+#
+# 触发时需要填：artifact 所在的 run id（默认就是成功那次 47636894518）。
+
+name: Release EchoMusic armhf package
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: '包含 echo-music-native-armhf 产物的 run id'
+        required: true
+        default: '47636894518'
+      tag:
+        description: 'Release tag（例如 armhf-v2.3.3-beta.7）'
+        required: true
+        default: 'armhf-v2.3.3-beta.7'
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-release:
+    name: Repackage and publish
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Download native addons from previous run
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-music-native-armhf
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: armhf-native-dist
+
+      - name: Place addons into native/
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in armhf-native-dist/*.node; do
+            addon="$(basename "$f" .node)"
+            install -D -m 0755 "$f" "native/$addon/$addon.node"
+            echo "placed: native/$addon/$addon.node"
+          done
+          for f in native/*/*.node; do file "$f"; done
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools xdg-utils
+
+      - name: Install root dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache electron-builder binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/electron-builder
+          key: ${{ runner.os }}-electron-builder-armhf-${{ hashFiles('package.json') }}
+
+      - name: Build renderer and package armv7l
+        shell: bash
+        env:
+          ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          pnpm exec vue-tsc --noEmit
+          pnpm exec vite build
+          (
+            cd server
+            rm -rf node_modules
+            npm install --omit=dev --no-audit --no-fund --legacy-peer-deps
+            find module -name '*.test.js' -delete
+          )
+          pnpm exec electron-builder --linux deb tar.gz --armv7l --publish never
+
+      - name: Verify package architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(release/*.deb)
+          [ ${#debs[@]} -gt 0 ] || { echo 'ERROR: 没有生成 deb'; exit 1; }
+          for deb in "${debs[@]}"; do
+            arch="$(dpkg-deb -f "$deb" Architecture)"
+            echo "$deb -> $arch"
+            [ "$arch" = "armhf" ] || { echo "ERROR: 期望 armhf，实际 $arch"; exit 1; }
+          done
+          ls -lh release
+
+      - name: Publish to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: ${{ inputs.tag }}
+          draft: false
+          prerelease: true
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          body: |
+            Linux **armhf (armv7l / 32 位 ARM)** 安装包。
+
+            - 上游只发 x64 和 arm64，这个包是在 GitHub Actions 上用 QEMU arm32v7 容器
+              原生编译 7 个 Rust 原生模块后，再用 electron-builder `--armv7l` 打的。
+            - armhf 构建里 **不含 PipeWire 后端**（cpal 用 pulseaudio），因为 32 位老设备
+              通常没有 libpipewire；需要脉冲音频或 pipewire-pulse 兼容层。
+            - 安装：`sudo dpkg -i EchoMusic-*-linux-armv7l.deb`，缺依赖时
+              `sudo apt-get -f install`。
+
+            ⚠️ 这是非官方构建，仅供自用测试。
+          files: |
+            release/*.deb
+            release/*.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
